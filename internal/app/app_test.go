@@ -539,6 +539,70 @@ func TestConfiguredAuthAcceptsSignedToken(t *testing.T) {
 	createResponse.Body.Close()
 }
 
+func TestConfiguredAuthKeepsSameSubjectAndRejectsOtherAudience(t *testing.T) {
+	t.Parallel()
+
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwksServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, jwksForKey("test-key", &privateKey.PublicKey))
+	}))
+	defer jwksServer.Close()
+
+	server := httptest.NewServer(NewServerWithAuthConfig(AuthConfig{
+		JWKSURL:  jwksServer.URL,
+		Issuer:   "https://auth.yi-flow.com",
+		Audience: "project-dashboard",
+	}))
+	defer server.Close()
+
+	firstToken := signedToken(t, privateKey, "test-key", "usr_shared", "https://auth.yi-flow.com", "project-dashboard", time.Now().Add(15*time.Minute))
+	createResponse := postJSON(t, server.URL+"/api/projects", map[string]string{
+		"name": "Shared Identity Project",
+	}, firstToken)
+	if createResponse.StatusCode != http.StatusCreated {
+		t.Fatalf("create project status = %d, want %d", createResponse.StatusCode, http.StatusCreated)
+	}
+	var project struct {
+		ID string `json:"id"`
+	}
+	decodeJSON(t, createResponse, &project)
+
+	refreshedToken := signedToken(t, privateKey, "test-key", "usr_shared", "https://auth.yi-flow.com", "project-dashboard", time.Now().Add(30*time.Minute))
+	listRequest, err := http.NewRequest(http.MethodGet, server.URL+"/api/projects", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listRequest.Header.Set("Authorization", "Bearer "+refreshedToken)
+	listResponse, err := http.DefaultClient.Do(listRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if listResponse.StatusCode != http.StatusOK {
+		t.Fatalf("list projects status = %d, want %d", listResponse.StatusCode, http.StatusOK)
+	}
+	var listPayload struct {
+		Projects []struct {
+			ID string `json:"id"`
+		} `json:"projects"`
+	}
+	decodeJSON(t, listResponse, &listPayload)
+	if len(listPayload.Projects) != 1 || listPayload.Projects[0].ID != project.ID {
+		t.Fatalf("projects = %#v, want only %q", listPayload.Projects, project.ID)
+	}
+
+	otherAudienceToken := signedToken(t, privateKey, "test-key", "usr_shared", "https://auth.yi-flow.com", "btc-center", time.Now().Add(15*time.Minute))
+	crossAppResponse := postJSON(t, server.URL+"/api/projects", map[string]string{
+		"name": "Cross App Project",
+	}, otherAudienceToken)
+	defer crossAppResponse.Body.Close()
+	if crossAppResponse.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("cross app create project status = %d, want %d", crossAppResponse.StatusCode, http.StatusUnauthorized)
+	}
+}
+
 type boardPayload struct {
 	Project struct {
 		ID string `json:"id"`

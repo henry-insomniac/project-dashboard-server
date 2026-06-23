@@ -34,7 +34,28 @@
 
 ## 修复记录
 
-暂无已记录 bug。
+## 2026-06-23 - 缺少同一用户跨 token 与跨应用 aud 隔离回归覆盖
+
+### 现象
+
+统一登录方案需要证明“同一个用户还是同一个 `sub`”，同时不能让其他应用的 token 访问 project-dashboard API；原测试只覆盖了签名 token 可用和 unsigned token 不可用。
+
+### 影响
+
+未来认证重构可能误删 `aud` 检查，导致 `btc-center` 等其他应用 token 被误用到项目服务。
+
+### 原因
+
+生产认证实现已有 `iss/aud/sub/exp/RS256` 校验，但缺少针对同一 `sub` 换 token 仍共享项目、错误 `aud` 被拒绝的测试契约。
+
+### 修复
+
+在 `internal/app/app_test.go` 增加 `TestConfiguredAuthKeepsSameSubjectAndRejectsOtherAudience`，固定同一 `sub` 的刷新 token 可读取同一项目，`aud=btc-center` 的 token 返回 401。
+
+### 验证
+
+- `go test ./internal/app -run TestConfiguredAuthKeepsSameSubjectAndRejectsOtherAudience -count=1`
+- `go test ./...`
 
 ## 已知风险
 
